@@ -2160,9 +2160,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         return -1;
     }
 
-    if (batch_inp.n_embd > 0 && batch_inp.n_embd != batch_inp.n_embd_inp) {
-        LLAMA_LOG_ERROR("%s: embd row width %zu does not match the decoder input %zu\n",
-                __func__, batch_inp.n_embd, batch_inp.n_embd_inp);
+    // an expanded hidden state (n_embd_out wide, e.g. the hc streams) is also accepted as input
+    const size_t n_embd_out = model.hparams.n_embd_out();
+    const bool expanded_input_width = batch_inp.n_embd == n_embd_out &&
+            n_embd_out > batch_inp.n_embd_inp && n_embd_out % model.hparams.n_embd == 0;
+
+    if (batch_inp.n_embd > 0 && batch_inp.n_embd != batch_inp.n_embd_inp && !expanded_input_width) {
+        LLAMA_LOG_ERROR("%s: embd row width %zu does not match the decoder input %zu or the expanded width %zu\n",
+                __func__, batch_inp.n_embd, batch_inp.n_embd_inp, n_embd_out);
         return -1;
     }
 
@@ -4711,6 +4716,28 @@ bool llama_get_causal_attn(const llama_context * ctx) {
     return ctx->get_causal_attn();
 }
 
+// tensor parallelism reduce (no weight transfer)
+static llama_tp_reduce_callback g_tp_reduce_callback = nullptr;
+static void * g_tp_reduce_userdata = nullptr;
+
+void llama_set_tp_reduce_callback(llama_tp_reduce_callback callback, void * userdata) {
+    g_tp_reduce_callback = callback;
+    g_tp_reduce_userdata = userdata;
+}
+
+bool llama_tp_reduce_enabled() {
+    return g_tp_reduce_callback != nullptr;
+}
+
+void llama_tp_reduce_fun(ggml_tensor * dst, int ith, int nth, void * userdata) {
+    (void) ith; (void) nth; (void) userdata;
+    const ggml_tensor * src = dst->src[0];
+    memcpy(dst->data, src->data, ggml_nbytes(src));
+    if (g_tp_reduce_callback) {
+        g_tp_reduce_callback(dst->data, ggml_nbytes(dst), g_tp_reduce_userdata);
+    }
+}
+
 void llama_synchronize(llama_context * ctx) {
     ctx->synchronize();
 }
@@ -5109,7 +5136,10 @@ int llama_context::encode(const llama_batch & batch_inp) {
 }
 
 int llama_context::decode(const llama_batch & batch_inp) {
-    llama_batch_compat compat(this, batch_inp);
+    // embd rows may be wider than the decoder input, see llama_batch.n_embd; also with token ids beside
+    // them (a deepseek41 layer-boundary state), which a context without an MTP state reads as embeddings
+    const size_t n_embd_row = batch_inp.embd && batch_inp.n_embd > 0 ? (size_t) batch_inp.n_embd : 0;
+    llama_batch_compat compat(this, batch_inp, n_embd_row);
     return decode(*compat.batch_ext);
 }
 
