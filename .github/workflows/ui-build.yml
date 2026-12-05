@@ -61,4 +61,4 @@ jobs:
         with:
           name: llama-ui.zip
           path: ui/apps/chat/dist/
-          retention-days: 1
+          retention-days: 7
