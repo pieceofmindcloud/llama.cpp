@@ -778,6 +778,11 @@ jobs:
         with:
             fetch-depth: 0
 
+      # ccache-action unpacks its Windows .zip with `unzip`, which the runner image no longer has
+      - name: Install unzip
+        run: |
+          choco install unzip -y
+
       - name: ccache
         uses: ggml-org/ccache-action@v1.2.24
         with:
@@ -968,6 +973,11 @@ jobs:
       - name: Install Ninja
         run: |
           choco install ninja
+
+      # ccache-action unpacks its Windows .zip with `unzip`, which the runner image no longer has
+      - name: Install unzip
+        run: |
+          choco install unzip -y
 
       - name: ccache
         uses: ggml-org/ccache-action@v1.2.24
@@ -1345,6 +1355,11 @@ jobs:
           Invoke-WebRequest -Uri "${{ env.LEVEL_ZERO_SDK_URL }}" -OutFile "level-zero-win-sdk.zip"
           Expand-Archive -Path "level-zero-win-sdk.zip" -DestinationPath "C:/level-zero-sdk" -Force
           "LEVEL_ZERO_V1_SDK_PATH=C:/level-zero-sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      # ccache-action unpacks its Windows .zip with `unzip`, which the runner image no longer has
+      - name: Install unzip
+        run: |
+          choco install unzip -y
 
       - name: ccache
         uses: ggml-org/ccache-action@v1.2.24
