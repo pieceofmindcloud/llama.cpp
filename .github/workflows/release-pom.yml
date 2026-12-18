@@ -144,7 +144,12 @@ jobs:
           name: llama-ui.zip
           path: ui/apps/chat/dist
 
+      # POM: no ccache on the Intel runner. ccache-action installs it with
+      # Homebrew, which on macos-15-intel (a Homebrew tier 3 setup) builds the
+      # missing dependencies from source - LLVM alone took 3 hours - and then
+      # failed linking python@3.15 over files the image already holds.
       - name: ccache
+        if: ${{ matrix.arch != 'x64' }}
         uses: ggml-org/ccache-action@v1.2.24
         with:
           key: release-${{ matrix.os }}-${{ matrix.arch }}
@@ -176,6 +181,7 @@ jobs:
           archive: false
 
       - name: ccache-clear
+        if: ${{ matrix.arch != 'x64' }}
         uses: ./.github/actions/ccache-clear
         with:
           key: release-${{ matrix.os }}-${{ matrix.arch }}
