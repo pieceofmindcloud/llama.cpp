@@ -1,6 +1,12 @@
 name: Publish Release
 
 on:
+  workflow_dispatch: # POM: publish a finished run by hand when the event below did not fire
+    inputs:
+      run_id:
+        description: 'Release POM run ID (the number at the end of its URL)'
+        required: true
+        type: string
   workflow_run:
     workflows:
       - Release
@@ -11,7 +17,7 @@ on:
       - master
       - pom
 
-run-name: "Publish ${{ github.event.workflow_run.display_title }}"
+run-name: "Publish ${{ github.event.workflow_run.display_title || inputs.run_id }}"
 
 cache-mode: none
 permissions:
@@ -20,13 +26,13 @@ permissions:
 
 env:
   GH_TOKEN: ${{ github.token }}
-  BRANCH_NAME: ${{ github.event.workflow_run.head_branch }}
+  RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
 
 jobs:
   publish:
     # POM: a partial release is published too. A platform whose job failed (or never
     # got a runner) only leaves its packages out; the others still ship.
-    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure' }}
 
     # Fine-grained permission
     # https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication#modifying-the-permissions-for-the-github_token
@@ -43,9 +49,23 @@ jobs:
       tag_name: ${{ steps.tag.outputs.name }}
 
     steps:
+      - name: Read the release run
+        id: run
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::run_id must be a number"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          jq -e '.status == "completed" and (.conclusion == "success" or .conclusion == "failure")
+                 and (.path | test("/release(-pom)?\\.yml"))
+                 and (.head_branch == "pom" or .head_branch == "master")' run.json > /dev/null \
+            || { echo "::error::run $RUN_ID is not a finished release run of pom or master"; exit 1; }
+          echo "BRANCH_NAME=$(jq -r .head_branch run.json)" >> $GITHUB_ENV
+          echo "head_sha=$(jq -r .head_sha run.json)" >> $GITHUB_OUTPUT
+          eof="EOF_$(openssl rand -hex 16)"
+          { echo "message<<$eof"; jq -r .head_commit.message run.json; echo "$eof"; } >> $GITHUB_OUTPUT
+
       - id: check
         env:
-          COMMIT_MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
+          COMMIT_MESSAGE: ${{ steps.run.outputs.message }}
         run: |
           if echo "$COMMIT_MESSAGE" | grep -q '\[no release\]'; then
             echo "should_release=false" >> $GITHUB_OUTPUT
@@ -58,7 +78,7 @@ jobs:
         id: checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ steps.run.outputs.head_sha }}
           fetch-depth: 0
           ssh-key: ${{ secrets.DEPLOY_KEY_RELEASE }}
 
@@ -73,7 +93,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: ./artifact
-          run-id: ${{ github.event.workflow_run.id }}
+          run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
           merge-multiple: true
           skip-decompress: true
@@ -161,7 +181,7 @@ jobs:
         with:
           name: llama-ui.zip
           path: ./ui-dist
-          run-id: ${{ github.event.workflow_run.id }}
+          run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
 
       - name: Package UI
@@ -196,12 +216,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ steps.tag.outputs.name }}
-          commitish: ${{ github.event.workflow_run.head_sha }}
+          commitish: ${{ steps.run.outputs.head_sha }}
           prerelease: true
           body: |
             <details open>
 
-            ${{ github.event.workflow_run.head_commit.message }}
+            ${{ steps.run.outputs.message }}
 
             </details>
 
