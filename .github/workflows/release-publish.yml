@@ -178,8 +178,18 @@ jobs:
         with:
           subject-path: 'release/*'
 
-      - name: Create release
+      # POM: a rerun of Release POM publishes the same tag again. Reuse its release and
+      # refresh the packages, so a platform that failed the first time gets added.
+      - name: Find existing release
         if: ${{ steps.check.outputs.should_release == 'true' }}
+        id: existing
+        run: |
+          id=$(gh api --paginate "repos/${{ github.repository }}/releases" \
+            --jq '.[] | select(.tag_name == "${{ steps.tag.outputs.name }}") | .id' | head -n 1)
+          echo "id=$id" >> $GITHUB_OUTPUT
+
+      - name: Create release
+        if: ${{ steps.check.outputs.should_release == 'true' && steps.existing.outputs.id == '' }}
         id: create_release
         uses: ggml-org/action-create-release@v1
         env:
@@ -229,9 +239,24 @@ jobs:
           script: |
             const path = require('path');
             const fs = require('fs');
-            const release_id = '${{ steps.create_release.outputs.id }}';
+            const release_id = '${{ steps.existing.outputs.id || steps.create_release.outputs.id }}';
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: release_id,
+              per_page: 100
+            });
             for (let file of await fs.readdirSync('./release')) {
               if (path.extname(file) === '.zip' || file.endsWith('.tar.gz')) {
+                const old = assets.find((a) => a.name === file);
+                if (old) {
+                  console.log('deleteReleaseAsset', file);
+                  await github.rest.repos.deleteReleaseAsset({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    asset_id: old.id
+                  });
+                }
                 console.log('uploadReleaseAsset', file);
                 await github.rest.repos.uploadReleaseAsset({
                   owner: context.repo.owner,
