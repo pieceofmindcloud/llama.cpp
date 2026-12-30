@@ -113,9 +113,11 @@ jobs:
         include:
           - build: 'arm64'
             arch: 'arm64'
-            # POM: macos-15 instead of macos-26, whose hosted queue cancelled the job.
-            os: macos-15
-            defines: "-DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3"
+            # POM: cross-compiled on the Intel runner. The hosted arm64 pool (macos-26 and
+            # macos-15) often never assigns a machine and cancels the job after 15 minutes.
+            # Cross-compiling turns GGML_NATIVE off, so the CPU baseline is set to the M1's.
+            os: macos-15-intel
+            defines: "-DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64 -DGGML_CPU_ARM_ARCH=armv8.4-a+dotprod+fp16"
           # TODO: this build is disabled to save Github Actions resources (https://github.com/ggml-org/llama.cpp/pull/23780)
           #       in order to enable it again, we have to provision dedicated runners  to run it
           #- build: 'arm64-kleidiai'
@@ -144,17 +146,10 @@ jobs:
           name: llama-ui.zip
           path: ui/apps/chat/dist
 
-      # POM: no ccache on the Intel runner. ccache-action installs it with
+      # POM: no ccache, both builds run on the Intel runner. ccache-action installs it with
       # Homebrew, which on macos-15-intel (a Homebrew tier 3 setup) builds the
       # missing dependencies from source - LLVM alone took 3 hours - and then
       # failed linking python@3.15 over files the image already holds.
-      - name: ccache
-        if: ${{ matrix.arch != 'x64' }}
-        uses: ggml-org/ccache-action@v1.2.24
-        with:
-          key: release-${{ matrix.os }}-${{ matrix.arch }}
-          evict-old-files: 1d
-
       - name: Build
         id: cmake_build
         run: |
@@ -168,6 +163,17 @@ jobs:
             ${{ env.CMAKE_ARGS }}
           cmake --build build --config Release -j $(sysctl -n hw.logicalcpu)
 
+      # The arm64 binaries cannot run on this Intel host, so check what was linked.
+      - name: Check architecture and signature
+        run: |
+          want=${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}
+          for f in build/bin/llama-server build/bin/*.dylib; do
+            got=$(lipo -archs "$f")
+            [ "$got" = "$want" ] || { echo "::error::$f is '$got', expected $want"; exit 1; }
+            # macOS refuses to run unsigned arm64 code
+            if [ "$want" = arm64 ]; then codesign --verify "$f"; fi
+          done
+
       - name: Pack artifacts
         id: pack_artifacts
         run: |
@@ -179,12 +185,6 @@ jobs:
         with:
           path: llama-${{ needs.check-release.outputs.tag_name }}-bin-macos-${{ matrix.build }}.tar.gz
           archive: false
-
-      - name: ccache-clear
-        if: ${{ matrix.arch != 'x64' }}
-        uses: ./.github/actions/ccache-clear
-        with:
-          key: release-${{ matrix.os }}-${{ matrix.arch }}
 
   ubuntu-cpu:
     needs: [check-release, ui-build]
